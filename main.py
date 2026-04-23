@@ -10,8 +10,8 @@ from core.application.use_cases import FindCheapestVariantsUseCase
 from plugins.storage_sqlite.sqlite_adapter import SQLiteStorageAdapter
 
 def main():
-    # Caminho do JSON base
-    json_path = "amazon_classified.json"
+    # Caminho do JSON gerado pelo Scraper Atômico
+    json_path = "amazon_products_local.json"
     
     if not os.path.exists(json_path):
         print(f"Erro: O adapter está apontando para um banco que não existe: {json_path}")
@@ -40,10 +40,10 @@ def main():
     for variant, dto in sorted(cheapest_variants.items()):
         formatted_price = f"{dto.price_value:,.2f}".replace(",", "v").replace(".", ",").replace("v", ".")
         
-        print(f"🕹️  {variant.upper()}")
+        print(f"🕹️  [{dto.platform.upper()}] {variant.upper()}")
         print(f"💰 Melhor Preço: R$ {formatted_price}")
-        print(f"🏷️  Anúncio Extraído: {dto.original_title[:75]}...")
-        print(f"🔗 Link Direto: {dto.url}")
+        print(f"🏷️  Anúncio: {dto.original_title[:75]}...")
+        print(f"🔗 Link: {dto.url}")
         print("-" * 55)
 
 if __name__ == "__main__":

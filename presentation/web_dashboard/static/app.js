@@ -5,16 +5,16 @@ async function initDashboard() {
     loader.textContent = "Buscando Ofertas...";
 
     try {
-        const variantsRes = await fetch('/api/variants');
-        const variants = await variantsRes.json();
-        
-        loader.innerHTML = `Monitorando <span style="color:var(--accent-secondary)">${variants.length}</span> Peças na Cesta`;
-        
+        const response = await fetch('/api/variants');
+        const products = await response.json();
+
+        loader.innerHTML = `Monitorando <span style="color:var(--accent-secondary)">${products.length}</span> Produtos Únicos`;
+
         const grid = document.getElementById('dashboard-grid');
         grid.innerHTML = '';
-        
-        for (const variant of variants) {
-            fetchStats(variant, grid);
+
+        for (const p of products) {
+            fetchStats(p.asin, grid);
         }
 
     } catch (err) {
@@ -23,31 +23,39 @@ async function initDashboard() {
     }
 }
 
-async function fetchStats(variant, gridContainer) {
+async function fetchStats(asin, gridContainer) {
     try {
-        const res = await fetch(`/api/history?variant=${encodeURIComponent(variant)}`);
+        const res = await fetch(`/api/history?asin=${asin}`);
         const stats = await res.json();
-        
-        if (stats.error) return;
+
+        if (stats.error || !stats.timeline || stats.timeline.length === 0) return;
+
         renderCard(stats, gridContainer);
-        
-    } catch(err) {
-        console.error("Falha", variant, err);
+
+    } catch (err) {
+        console.error("Falha ao buscar ASIN", asin, err);
     }
 }
 
 function renderCard(stats, container) {
+    const latest = stats.timeline[stats.timeline.length - 1];
+
+    // 🔥 VALIDAÇÃO FORTE (evita lixo)
+    if (!latest || !latest.url || !latest.image_url || !latest.title) {
+        console.warn("Produto inválido descartado:", stats);
+        return;
+    }
+
     const card = document.createElement('div');
     card.className = 'card';
-    
+
     let trendClass = 'trend-neutral';
     let trendIcon = '➖';
-    let trendText = 'Pesquisando...';
-    
-    // Logica de Evolucao
+    let trendText = 'Estável';
+
     const prices = stats.timeline.map(t => parseFloat(t.price));
     if (prices.length >= 2) {
-        const diff = prices[prices.length -1] - prices[prices.length -2];
+        const diff = prices[prices.length - 1] - prices[prices.length - 2];
         if (diff < 0) {
             trendClass = 'trend-down';
             trendIcon = '⏬';
@@ -56,57 +64,66 @@ function renderCard(stats, container) {
             trendClass = 'trend-up';
             trendIcon = '⏫';
             trendText = "Sobe " + moneyFormat.format(diff);
-        } else {
-            trendText = 'Estacionado';
         }
     }
 
     card.innerHTML = `
         <div class="card-header">
             <div class="header-wrapper">
-                ${stats.latest_image_url ? `<img src="${stats.latest_image_url}" class="product-image" loading="lazy" alt="Foto">` : `<div class="product-image" style="display:flex;align-items:center;justify-content:center;font-size:24px;">📦</div>`}
-                <h3 class="variant-title" style="margin-bottom:0;">${stats.variant.toUpperCase()}</h3>
+                <img src="${latest.image_url}" class="product-image" loading="lazy" alt="${latest.title}">
+                <h3 class="variant-title">${latest.title.toUpperCase()}</h3>
             </div>
+
             <div class="price-row">
                 <span class="current-price">${moneyFormat.format(stats.current_price)}</span>
                 <span class="trend-badge ${trendClass}">${trendIcon} ${trendText}</span>
             </div>
         </div>
+
         <div class="metrics-grid">
             <div class="metric-item">
-                <div class="metric-label">Menor Valor Histórico</div>
-                <div class="metric-value" style="color: #22c55e">${moneyFormat.format(stats.lowest_historical_price)}</div>
+                <div class="metric-label">Mínimo Histórico</div>
+                <div class="metric-value" style="color: #22c55e">
+                    ${moneyFormat.format(stats.lowest_historical_price)}
+                </div>
             </div>
             <div class="metric-item">
-                <div class="metric-label">Pico (Max Oferta)</div>
-                <div class="metric-value" style="color: #ef4444">${moneyFormat.format(stats.highest_historical_price)}</div>
+                <div class="metric-label">Pico (Max)</div>
+                <div class="metric-value" style="color: #ef4444">
+                    ${moneyFormat.format(stats.highest_historical_price)}
+                </div>
             </div>
         </div>
-        <div class="chart-container">
-            <canvas id="chart-${stats.variant.replace(/\W/g, '')}"></canvas>
+
+        <div class="chart-container" style="height: 120px; margin: 15px 0;">
+            <canvas id="chart-${stats.asin}"></canvas>
         </div>
         
-        <!-- Botao de Compra -->
-        <a href="${stats.latest_url || '#'}" target="_blank" class="buy-button">Ir à Loja</a>
+        <a href="${latest.url}" target="_blank" class="buy-button">
+            Ir à Loja
+        </a>
     `;
+
     container.appendChild(card);
-    
-    renderChart(stats, `chart-${stats.variant.replace(/\W/g, '')}`);
+    renderChart(stats, `chart-${stats.asin}`);
 }
 
 function renderChart(stats, canvasId) {
-    const ctx = document.getElementById(canvasId).getContext('2d');
-    
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+
     const labels = stats.timeline.map(t => {
         const date = new Date(t.timestamp);
-        return `${date.getDate()}/${date.getMonth()+1}`;
+        return `${date.getDate()}/${date.getMonth() + 1}`;
     });
+
     const data = stats.timeline.map(t => parseFloat(t.price));
-    
-    // Gradiente Roxo Estilo Corporativo/Zoom
-    let gradient = ctx.createLinearGradient(0, 0, 0, 150);
-    gradient.addColorStop(0, 'rgba(87, 45, 145, 0.25)');
-    gradient.addColorStop(1, 'rgba(87, 45, 145, 0.01)');
+
+    let gradient = ctx.createLinearGradient(0, 0, 0, 100);
+    gradient.addColorStop(0, 'rgba(87, 45, 145, 0.2)');
+    gradient.addColorStop(1, 'rgba(87, 45, 145, 0)');
 
     new Chart(ctx, {
         type: 'line',
@@ -114,11 +131,10 @@ function renderChart(stats, canvasId) {
             labels: labels,
             datasets: [{
                 data: data,
-                borderColor: '#572d91', // Zoom Purple
+                borderColor: '#572d91',
                 backgroundColor: gradient,
                 borderWidth: 2,
-                pointRadius: (data.length > 1) ? 2 : 5, 
-                pointBackgroundColor: '#ff5722', // Zoom orange points
+                pointRadius: 0,
                 fill: true,
                 tension: 0.4
             }]
@@ -126,19 +142,28 @@ function renderChart(stats, canvasId) {
         options: {
             responsive: true,
             maintainAspectRatio: false,
-            plugins: { legend: { display: false }, tooltip: {
-                callbacks: { label: (ctx) => moneyFormat.format(ctx.raw) }
-            }},
+            plugins: { legend: { display: false } },
             scales: {
                 x: { display: false },
-                y: { display: false } 
-            },
-            interaction: {
-                intersect: false,
-                mode: 'index',
-            },
+                y: { display: false }
+            }
         }
     });
 }
 
-document.addEventListener('DOMContentLoaded', initDashboard);
+document.addEventListener('DOMContentLoaded', () => {
+    initDashboard();
+
+    const searchInput = document.getElementById('searchInput');
+    if (searchInput) {
+        searchInput.addEventListener('input', (e) => {
+            const searchTerm = e.target.value.toLowerCase();
+            const cards = document.querySelectorAll('.card');
+
+            cards.forEach(card => {
+                const titleText = card.querySelector('.variant-title').textContent.toLowerCase();
+                card.style.display = titleText.includes(searchTerm) ? '' : 'none';
+            });
+        });
+    }
+});

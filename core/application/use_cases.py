@@ -9,35 +9,33 @@ class FindCheapestVariantsUseCase:
 
     def execute(self) -> Dict[str, PriceVariant]:
         """
-        Orquestra:
-        1. Puxa todos produtos pelo Adapter
-        2. Isola e Normaliza as Variações de todos os componentes de Hardware / Jogos
-        3. Exclui imediatamente itens SEM preço (Sem estoque)
-        4. Agrupa e encontra o menor valor financeiro de cada Variante e retorna o Vencedor.
+        Orquestra a busca das melhores ofertas.
+        O agrupamento por variante continua para fins de 'Comparação', 
+        mas cada PriceVariant agora carrega seu ASIN único.
         """
         all_products = self.repository.get_all_products()
-
         groups: Dict[str, List[PriceVariant]] = {}
 
         for p in all_products:
-            # Pula coisas não categorizadas base para manter o output limpo
-            if p.category == "Outros":
+            if not p.validate():
                 continue
-                
+
             price = ProductDomainService.parse_price(p.price_text)
-            
-            # ATENDIMENTO DE REGRA: Ignorar todos os anúncios que chegaram 'Sem preço'.
             if price <= 0.0:
                 continue
 
-            # Busca a qual Modelo Base de Mercado ele pertence (Mapeamento de Acessórios, Consoles, Controles)
-            variant_name = ProductDomainService.normalize_product_variant(p.title, p.category)
-            
+            variant_name = ProductDomainService.normalize_product_variant(p.title, p.category, p.platform)
+            if "Outros:" in variant_name:
+                continue
+
             variant_dto = PriceVariant(
+                asin=p.asin,
                 base_model=variant_name,
                 price_value=price,
                 original_title=p.title,
                 url=p.url,
+                category=p.category,
+                platform=p.platform,
                 image_url=p.image_url
             )
             
@@ -45,9 +43,9 @@ class FindCheapestVariantsUseCase:
                 groups[variant_name] = []
             groups[variant_name].append(variant_dto)
 
-        # Regra de Apuração Final: O Menor Preço Ganha
         cheapest_results = {}
         for variant_name, items in groups.items():
+            # Seleciona o produto mais barato do grupo, mas mantém sua identidade (ASIN)
             sorted_items = sorted(items, key=lambda x: x.price_value)
             cheapest_results[variant_name] = sorted_items[0]
 
@@ -57,24 +55,25 @@ class GetPriceHistoryUseCase:
     def __init__(self, query_port: OfferQueryPort):
         self.query_port = query_port
         
-    def execute(self, variant_name: str) -> dict:
+    def execute(self, asin: str) -> dict:
         """
-        Recebe o nome da variante, extrai as time-series temporais da porta e 
-        modela a matemática de variação (Máximo, Atual, Queda).
+        Busca histórico por ASIN (ID Único).
+        Isso garante que a imagem, nome e link retornados sejam do MESMO produto.
         """
-        history = self.query_port.get_price_history(variant_name)
+        history = self.query_port.get_price_history(asin)
         if not history:
-            return {"variant": variant_name, "error": "Nenhum histórico rastreado para este item."}
+            return {"asin": asin, "error": "Produto não encontrado ou sem histórico."}
             
         prices = [float(h['price']) for h in history]
         
         return {
-            "variant": variant_name,
+            "asin": asin,
+            "title": history[-1]['title'],
             "current_price": prices[-1],
             "lowest_historical_price": min(prices),
             "highest_historical_price": max(prices),
-            "latest_url": history[-1]['url'], # Link extraído da coleta mais recente
-            "latest_image_url": history[-1].get('image_url', ''), # Imagem da extração
+            "latest_url": history[-1]['url'],
+            "latest_image_url": history[-1]['image_url'],
             "total_records": len(prices),
             "timeline": history
         }

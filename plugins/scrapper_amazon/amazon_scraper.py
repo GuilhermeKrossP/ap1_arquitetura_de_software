@@ -5,100 +5,140 @@ import time
 import random
 import os
 import re
+import sys
+
+# Garante a importação do pacote na raiz do scraper
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from core.domain.platforms.registry import get_all_platforms
 
 OUTPUT_JSON = "amazon_products_local.json"
 
-def scrape_amazon_search(search_url):
+def scrape_amazon_search(search_urls):
     """
     Função 1: Raspa a página de busca para obter a listagem de produtos.
+    Implementação robusta com extração Atômica por Card para evitar mistura de dados.
     """
+    if isinstance(search_urls, str):
+        search_urls = [search_urls]
+
+    all_platforms = get_all_platforms()
     product_data = []
     
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    session = requests.Session()
+    session.headers.update({
         'Accept-Language': 'pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
         'Accept-Encoding': 'gzip, deflate, br',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-        'Referer': 'https://www.google.com/'
-    }
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+        'Cache-Control': 'max-age=0'
+    })
+    
+    user_agents = [
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Edge/122.0.0.0'
+    ]
 
-    print(f"Buscando produtos na página: {search_url}")
-    try:
-        time.sleep(random.uniform(1.0, 2.5))
-        response = requests.get(search_url, headers=headers)
+    for search_url in search_urls:
+        current_platform_tag = "playstation" if "playstation" in search_url.lower() else "xbox"
+        print(f"\n🔍 Buscando vitrine [{current_platform_tag.upper()}]: {search_url}")
         
-        if response.status_code == 503:
-            print(f"⚠️  Bloqueado pela Amazon (Erro 503 / CAPTCHA)")
-            return
-            
-        response.raise_for_status()
+        success = False
+        for attempt in range(5): # Aumentado para 5 tentativas
+            try:
+                # Delays mais longos e randômicos
+                time.sleep(random.uniform(5.0, 15.0))
+                
+                session.headers['User-Agent'] = random.choice(user_agents)
+                session.headers['Referer'] = random.choice(['https://www.google.com.br/', 'https://www.bing.com/', 'https://duckduckgo.com/'])
+                
+                response = session.get(search_url, timeout=20)
+                
+                if response.status_code == 200:
+                    if "captcha" in response.text.lower() or "bot" in response.text.lower():
+                        print(f"🤖 CAPTCHA detectado no conteúdo na tentativa {attempt + 1}. Tentando novamente...")
+                        continue
+                    success = True
+                    break
+                
+                print(f"⚠️ Status {response.status_code} na tentativa {attempt + 1}. Tentando novamente...")
+            except Exception as e:
+                print(f"❌ Erro na conexão: {e}")
+                
+        if not success:
+            continue
 
-        selector = Selector(text=response.text)
-        search_results = selector.css('[data-component-type="s-search-result"]')
-        print(f"Encontrados {len(search_results)} resultados na página. Processando...")
-        
-        for item in search_results:
-            title = item.css('[data-cy="title-recipe"] h2 span::text').get()
-            if not title:
-                title = item.css('h2 span::text').get()
-                
-            price = item.css('[data-cy="price-recipe"] span.a-price span.a-offscreen::text').get()
-            if not price:
-                price = item.css('span.a-price span.a-offscreen::text').get()
-                
-            link = item.css('[data-cy="title-recipe"] a::attr(href)').get()
-            if not link:
-                link = item.css('h2 a::attr(href)').get()
-                if not link:
-                    a_tag = item.css('h2').xpath('..')
-                    if a_tag and a_tag[0].root.tag == 'a':
-                        link = a_tag[0].attrib.get('href')
+        try:
+            selector = Selector(text=response.text)
+            # SELETOR DE CONTAINER (CARD): Garante que os dados venham do mesmo bloco HTML
+            cards = selector.css('[data-component-type="s-search-result"]')
+            print(f"📦 Encontrados {len(cards)} containers de produtos. Validando integridade...")
+            
+            for card in cards:
+                # 1. Extração Atômica dentro do Card
+                asin = card.attrib.get('data-asin')
+                title = card.css('h2 span::text').get()
+                price = card.css('span.a-price span.a-offscreen::text').get()
+                image = card.css('img.s-image::attr(src)').get()
+                link_href = card.css('h2 a::attr(href)').get()
 
-            rating = item.css('span.a-icon-alt::text').get()
-            sku = item.attrib.get('data-asin')
-            
-            # Novos campos da vitrine
-            image_url = item.css('img.s-image::attr(src)').get()
-            review_count = item.css('span.a-size-base.s-underline-text::text').get()
-            original_price = item.css('span.a-price.a-text-price span.a-offscreen::text').get()
-            sponsored = "Sim" if item.css('.puis-sponsored-label-text, .puis-sponsored-label-info-icon').get() else "Não"
-            is_prime = "Sim" if item.css('i.a-icon-prime').get() else "Não"
-            sales_info = item.xpath('.//span[contains(text(), "comprados")]/text()').get()
-            
-            # Tenta compor dados de entrega de vários spans disponíveis
-            delivery = item.css('[data-cy="delivery-recipe"] span.a-text-bold::text').getall()
-            delivery_msg = " | ".join([d.strip() for d in delivery if d.strip()])
-            
-            if not link or "javascript" in link or len(link) < 5:
-                link = f"/dp/{sku}"
+                # 2. Construção e Validação de Link
+                if not link_href:
+                    continue
                 
-            if link and not link.startswith('http'):
-                link = "https://www.amazon.com.br" + link
+                # Garante link absoluto e limpo
+                if asin:
+                    link_final = f"https://www.amazon.com.br/dp/{asin}"
+                else:
+                    link_final = "https://www.amazon.com.br" + link_href if not link_href.startswith('http') else link_href
                 
-            if title:
+                # Validação de segurança do link Amazon
+                if "/dp/" not in link_final and "/gp/product/" not in link_final:
+                    continue
+
+                # 3. Categorização Rigorosa via Plataforma Plugin
+                category = "Outros"
+                for plat in all_platforms:
+                    detected_cat = plat.categorize(title or "")
+                    if detected_cat:
+                        category = detected_cat
+                        break
+
+                # 4. VALIDAÇÃO FINAL DE INTEGRIDADE (Ponta a Ponta)
+                if not title or not asin or not image or not price:
+                    # Descartar se faltar qualquer dado essencial
+                    continue
+                
+                # Preço deve ser válido (maior que 0)
+                from core.domain.services import ProductDomainService
+                price_val = ProductDomainService.parse_price(price)
+                if price_val <= 0:
+                    continue
+
+                # 5. Composição do Objeto Coeso
                 produto = {
-                    "sku_amazon": sku,
-                    "title": title.strip(),
-                    "price_current": price.strip() if price else "Sem preço",
-                    "price_original": original_price.strip() if original_price else "Sem desconto",
-                    "rating": rating.strip() if rating else "Sem avaliação",
-                    "reviews_count": review_count.strip() if review_count else "0",
-                    "sales_info": sales_info.strip() if sales_info else "-",
-                    "sponsored": sponsored,
-                    "is_prime": is_prime,
-                    "delivery": delivery_msg if delivery_msg else "-",
-                    "image": image_url,
-                    "url": link
+                    "id": asin, # ASIN é a identidade imutável na Amazon
+                    "nome": title.strip(),
+                    "imagem": image,
+                    "preco_texto": price.strip(),
+                    "preco_float": price_val,
+                    "url": link_final,
+                    "categoria": category,
+                    "plataforma": current_platform_tag,
+                    "fonte": "amazon"
                 }
-                product_data.append(produto)
                 
-    except Exception as e:
-        print(f"Erro ao extrair a página de busca: {e}")
+                product_data.append(produto)
+                    
+        except Exception as e:
+            print(f"⚠️ Falha ao processar seletor da página: {e}")
 
+    # Salva o resultado final validado
     with open(OUTPUT_JSON, 'w', encoding='utf-8') as f:
         json.dump(product_data, f, ensure_ascii=False, indent=4)
         
-    print(f"\nFinalizado! Dados salvos em '{OUTPUT_JSON}'.")
+    print(f"\n✅ Pipeline Finalizado! {len(product_data)} produtos com integridade 100% validada salvos.")
 
 
 def enrich_with_manufacturer_sku(limit=3):
@@ -192,9 +232,12 @@ def enrich_with_manufacturer_sku(limit=3):
         print("\nTodos os produtos do JSON já estão enriquecidos ou limite foi atingido.")
 
 if __name__ == "__main__":
-    termo_de_busca = "https://www.amazon.com.br/s?k=playstation+5"
-    print("Iniciando varredura da vitrine com todas as propriedades estendidas...")
-    scrape_amazon_search(termo_de_busca)
+    termos_de_busca = []
+    for platform in get_all_platforms():
+        termos_de_busca.extend(platform.get_search_terms())
+
+    print("Iniciando varredura modular pelas vitrines da Amazon baseada nas Plataformas registradas...")
+    scrape_amazon_search(termos_de_busca)
     
     # Executa apenas nos próximos 3 produtos da lista que NÃO tem o 'manufacturer_sku'
     # enrich_with_manufacturer_sku(limit=3)
